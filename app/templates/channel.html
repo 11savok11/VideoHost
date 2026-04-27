@@ -1,0 +1,363 @@
+{% extends "base.html" %}
+
+{% block title %}Канал - VideoHost{% endblock %}
+
+{% block content %}
+<div class="container">
+    <!-- Channel Header -->
+    <section class="channel-header">
+        <div class="channel-avatar">
+            <i class="fas fa-tv"></i>
+        </div>
+        <div class="channel-info-header">
+            <h1 id="channelName" class="channel-name">Загрузка...</h1>
+            <p id="channelDescription" class="channel-description"></p>
+            <div class="channel-stats">
+                <span id="subscriberCount"><i class="fas fa-users"></i> 0 подписчиков</span>
+                <span id="videoCount"><i class="fas fa-video"></i> 0 видео</span>
+            </div>
+        </div>
+        <div class="channel-actions">
+            <button id="subscribeBtn" class="btn btn-primary" onclick="toggleSubscribe()" style="display: none;">
+                <i class="fas fa-bell"></i> Подписаться
+            </button>
+            <button id="unsubscribeBtn" class="btn btn-outline" onclick="toggleSubscribe()" style="display: none;">
+                <i class="fas fa-bell-slash"></i> Отписаться
+            </button>
+            <button id="editChannelBtn" class="btn btn-outline" onclick="editChannel()" style="display: none;">
+                <i class="fas fa-edit"></i> Редактировать
+            </button>
+        </div>
+    </section>
+
+    <!-- Channel Videos -->
+    <section class="channel-videos">
+        <h2 class="section-title">Видео канала</h2>
+        <div id="channelVideos" class="video-grid">
+            <div class="loading">
+                <i class="fas fa-spinner fa-spin"></i> Загрузка видео...
+            </div>
+        </div>
+    </section>
+</div>
+
+<script>
+const channelId = {{ channel_id }};
+let currentUser = null;
+let isSubscribed = false;
+let subscriptionId = null;
+
+document.addEventListener('DOMContentLoaded', function() {
+    loadChannelData();
+    checkUserAuth();
+});
+
+async function checkUserAuth() {
+    const token = localStorage.getItem('token');
+    if (token) {
+        try {
+            const response = await fetch('/api/auth/me', {
+                headers: {
+                    'Authorization': `Bearer ${token}`
+                }
+            });
+            if (response.ok) {
+                currentUser = await response.json();
+                checkSubscription();
+            }
+        } catch (error) {
+            console.error('Auth check failed:', error);
+        }
+    }
+}
+
+async function loadChannelData() {
+    try {
+        // Load channel info
+        const channelResponse = await fetch(`/api/channels/${channelId}`);
+        if (!channelResponse.ok) {
+            showError('Канал не найден');
+            return;
+        }
+        
+        const channel = await channelResponse.json();
+        
+        // Update UI
+        document.getElementById('channelName').textContent = channel.name;
+        document.getElementById('channelDescription').textContent = channel.description || 'Нет описания';
+        document.getElementById('subscriberCount').innerHTML = `<i class="fas fa-users"></i> ${channel.subscriber_count} подписчиков`;
+        
+        // Load videos
+        const videosResponse = await fetch(`/api/channels/${channelId}/videos`);
+        if (videosResponse.ok) {
+            const data = await videosResponse.json();
+            displayVideos(data.videos || data);
+            const videoCount = Array.isArray(data.videos) ? data.videos.length : data.length;
+            document.getElementById('videoCount').innerHTML = `<i class="fas fa-video"></i> ${videoCount} видео`;
+        }
+        
+        // Show edit button if owner
+        if (currentUser && currentUser.id === channel.author_id) {
+            document.getElementById('editChannelBtn').style.display = 'inline-flex';
+        } else if (currentUser) {
+            // Show subscribe button if not owner
+            document.getElementById('subscribeBtn').style.display = 'inline-flex';
+        }
+        
+    } catch (error) {
+        console.error('Error loading channel:', error);
+        showError('Ошибка загрузки канала');
+    }
+}
+
+async function checkSubscription() {
+    if (!currentUser) return;
+    
+    const token = localStorage.getItem('token');
+    try {
+        const response = await fetch('/api/subscriptions/my', {
+            headers: {
+                'Authorization': `Bearer ${token}`
+            }
+        });
+        
+        if (response.ok) {
+            const subscriptions = await response.json();
+            const sub = subscriptions.find(s => s.channel_id === channelId);
+            
+            if (sub) {
+                isSubscribed = true;
+                subscriptionId = sub.id;
+                document.getElementById('subscribeBtn').style.display = 'none';
+                document.getElementById('unsubscribeBtn').style.display = 'inline-flex';
+            }
+        }
+    } catch (error) {
+        console.error('Error checking subscription:', error);
+    }
+}
+
+async function toggleSubscribe() {
+    const token = localStorage.getItem('token');
+    if (!token) {
+        showLoginModal();
+        return;
+    }
+    
+    try {
+        if (isSubscribed) {
+            // Unsubscribe
+            const response = await fetch(`/api/subscriptions/${subscriptionId}`, {
+                method: 'DELETE',
+                headers: {
+                    'Authorization': `Bearer ${token}`
+                }
+            });
+            
+            if (response.ok) {
+                isSubscribed = false;
+                document.getElementById('unsubscribeBtn').style.display = 'none';
+                document.getElementById('subscribeBtn').style.display = 'inline-flex';
+                showNotification('Вы отписались от канала', 'info');
+                loadChannelData(); // Reload to update subscriber count
+            }
+        } else {
+            // Subscribe
+            const response = await fetch('/api/subscriptions', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({
+                    channel_id: channelId,
+                    is_sponsor: false
+                })
+            });
+            
+            if (response.ok) {
+                const sub = await response.json();
+                isSubscribed = true;
+                subscriptionId = sub.id;
+                document.getElementById('subscribeBtn').style.display = 'none';
+                document.getElementById('unsubscribeBtn').style.display = 'inline-flex';
+                showNotification('Вы подписались на канал!', 'success');
+                loadChannelData(); // Reload to update subscriber count
+            }
+        }
+    } catch (error) {
+        console.error('Error toggling subscription:', error);
+        showNotification('Ошибка при изменении подписки', 'error');
+    }
+}
+
+function editChannel() {
+    const newName = prompt('Введите новое название канала:', document.getElementById('channelName').textContent);
+    if (!newName) return;
+    
+    const newDescription = prompt('Введите новое описание:', document.getElementById('channelDescription').textContent);
+    
+    updateChannel(newName, newDescription);
+}
+
+async function updateChannel(name, description) {
+    const token = localStorage.getItem('token');
+    
+    try {
+        const response = await fetch(`/api/channels/${channelId}`, {
+            method: 'PUT',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify({ name, description })
+        });
+        
+        if (response.ok) {
+            showNotification('Канал обновлен!', 'success');
+            loadChannelData();
+        } else {
+            const result = await response.json();
+            showNotification(result.error.message, 'error');
+        }
+    } catch (error) {
+        console.error('Error updating channel:', error);
+        showNotification('Ошибка обновления канала', 'error');
+    }
+}
+
+function displayVideos(videos) {
+    const container = document.getElementById('channelVideos');
+    
+    if (videos.length === 0) {
+        container.innerHTML = `
+            <div class="empty-state">
+                <i class="fas fa-video"></i>
+                <h3>Пока нет видео</h3>
+                <p>На этом канале еще не загружено ни одного видео</p>
+            </div>
+        `;
+        return;
+    }
+    
+    container.innerHTML = videos.map(video => `
+        <div class="video-card" onclick="window.location.href='/video/${video.id}'">
+            <div class="video-thumbnail">
+                <i class="fas fa-play-circle"></i>
+                ${video.access_level !== 'public' ? `<span class="video-badge">${video.access_level === 'sponsor' ? '💎 Спонсоры' : '🔒 Подписчики'}</span>` : ''}
+            </div>
+            <div class="video-info">
+                <h3 class="video-title">${escapeHtml(video.title)}</h3>
+                <div class="video-meta">
+                    <span><i class="far fa-calendar"></i> ${new Date(video.created_at).toLocaleDateString('ru-RU')}</span>
+                    <span><i class="far fa-clock"></i> ${formatDuration(video.duration)}</span>
+                </div>
+            </div>
+        </div>
+    `).join('');
+}
+
+function formatDuration(seconds) {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+function showError(message) {
+    document.getElementById('channelVideos').innerHTML = `
+        <div class="empty-state">
+            <i class="fas fa-exclamation-circle"></i>
+            <h3>Ошибка</h3>
+            <p>${message}</p>
+        </div>
+    `;
+}
+</script>
+
+<style>
+.channel-header {
+    display: flex;
+    align-items: center;
+    gap: 2rem;
+    padding: 3rem 0;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 3rem;
+}
+
+.channel-avatar {
+    width: 120px;
+    height: 120px;
+    border-radius: 50%;
+    background: var(--primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 3rem;
+    color: white;
+    flex-shrink: 0;
+}
+
+.channel-info-header {
+    flex: 1;
+}
+
+.channel-name {
+    font-size: 2.5rem;
+    font-weight: 800;
+    margin-bottom: 0.5rem;
+    background: var(--primary);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+}
+
+.channel-description {
+    color: var(--text-dim);
+    font-size: 1.1rem;
+    margin-bottom: 1rem;
+}
+
+.channel-stats {
+    display: flex;
+    gap: 2rem;
+    font-size: 0.95rem;
+    color: var(--text-dim);
+}
+
+.channel-stats i {
+    margin-right: 0.5rem;
+}
+
+.channel-actions {
+    display: flex;
+    gap: 1rem;
+    flex-shrink: 0;
+}
+
+.channel-videos {
+    margin-top: 2rem;
+}
+
+@media (max-width: 768px) {
+    .channel-header {
+        flex-direction: column;
+        text-align: center;
+    }
+    
+    .channel-actions {
+        width: 100%;
+        flex-direction: column;
+    }
+    
+    .channel-actions button {
+        width: 100%;
+    }
+}
+</style>
+{% endblock %}

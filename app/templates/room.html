@@ -1,0 +1,767 @@
+{% extends "base.html" %}
+
+{% block title %}Комната #{{ room_id }} - VideoHost{% endblock %}
+
+{% block content %}
+<div class="room-container">
+    <!-- Left Side: Video Player -->
+    <div class="room-video-section">
+        <div class="video-player">
+            <video id="roomVideoPlayer" controls>
+                <source id="roomVideoSource" src="" type="video/mp4">
+                Ваш браузер не поддерживает видео.
+            </video>
+        </div>
+        
+        <div class="room-video-info">
+            <h2 id="videoTitle">Загрузка...</h2>
+            <p id="videoDescription"></p>
+        </div>
+        
+        <div class="room-controls">
+            <button class="btn btn-outline" onclick="leaveRoom()">
+                <i class="fas fa-sign-out-alt"></i> Покинуть комнату
+            </button>
+            <button class="btn btn-outline" id="inviteBtn" onclick="showInviteModal()">
+                <i class="fas fa-user-plus"></i> Пригласить
+            </button>
+            <button class="btn btn-outline" id="shareBtn" onclick="shareRoom()">
+                <i class="fas fa-share"></i> Поделиться
+            </button>
+        </div>
+    </div>
+    
+    <!-- Right Side: Chat & Participants -->
+    <div class="room-sidebar">
+        <!-- Participants -->
+        <div class="participants-section">
+            <h3><i class="fas fa-users"></i> Участники (<span id="participantCount">0</span>)</h3>
+            <div id="participantsList" class="participants-list">
+                <div class="loading-small">Загрузка...</div>
+            </div>
+        </div>
+        
+        <!-- Chat -->
+        <div class="chat-section">
+            <h3><i class="fas fa-comments"></i> Чат</h3>
+            <div id="chatMessages" class="chat-messages">
+                <div class="chat-welcome">
+                    <i class="fas fa-comments"></i>
+                    <p>Добро пожаловать в комнату!</p>
+                    <small>Начните общение с другими участниками</small>
+                </div>
+            </div>
+            <div class="chat-input-container">
+                <input type="text" id="chatInput" placeholder="Напишите сообщение..." onkeypress="handleChatKeyPress(event)">
+                <button class="btn btn-primary" onclick="sendMessage()">
+                    <i class="fas fa-paper-plane"></i>
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Invite Modal -->
+<div id="inviteModal" class="modal">
+    <div class="modal-content">
+        <span class="close" onclick="closeModal('inviteModal')">&times;</span>
+        <h2><i class="fas fa-user-plus"></i> Пригласить в комнату</h2>
+        <div class="invite-link-section">
+            <label>Ссылка для приглашения:</label>
+            <div class="invite-link-box">
+                <input type="text" id="inviteLink" readonly>
+                <button class="btn btn-primary" onclick="copyInviteLink()">
+                    <i class="fas fa-copy"></i> Копировать
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+<script>
+const roomId = {{ room_id }};
+let currentUser = null;
+let currentRoom = null;
+let socket = null;
+let videoPlayer = null;
+let isOwner = false;
+let isSyncing = false;
+
+document.addEventListener('DOMContentLoaded', function() {
+    videoPlayer = document.getElementById('roomVideoPlayer');
+    checkAuth();
+    loadRoom();
+    
+    // Poll for updates every 3 seconds (fallback if WebSocket fails)
+    setInterval(loadParticipants, 3000);
+});
+
+async function checkAuth() {
+    const token = localStorage.getItem('token');
+    if (!token) {
+        window.location.href = '/';
+        return;
+    }
+    
+    try {
+        const response = await fetch('/api/auth/me', {
+            headers: {
+                'Authorization': `Bearer ${token}`
+            }
+        });
+        
+        if (response.ok) {
+            currentUser = await response.json();
+            // Initialize WebSocket after auth
+            initializeWebSocket();
+        } else {
+            window.location.href = '/';
+        }
+    } catch (error) {
+        console.error('Auth error:', error);
+        window.location.href = '/';
+    }
+}
+
+function initializeWebSocket() {
+    const token = localStorage.getItem('token');
+    
+    // Connect to Socket.IO
+    socket = io({
+        transports: ['websocket', 'polling']
+    });
+    
+    // Connection events
+    socket.on('connect', () => {
+        console.log('WebSocket connected');
+        // Join room
+        socket.emit('join_room', {
+            room_id: roomId,
+            token: token
+        });
+    });
+    
+    socket.on('disconnect', () => {
+        console.log('WebSocket disconnected');
+    });
+    
+    socket.on('error', (data) => {
+        console.error('WebSocket error:', data.message);
+        showNotification(data.message, 'error');
+    });
+    
+    // Room events
+    socket.on('room_state', (data) => {
+        console.log('Room state received:', data);
+        currentRoom = data;
+        isOwner = data.owner_id === currentUser.id;
+        
+        // Sync video state
+        if (videoPlayer) {
+            videoPlayer.currentTime = data.current_position;
+            if (data.is_playing) {
+                videoPlayer.play().catch(e => console.log('Autoplay prevented:', e));
+            } else {
+                videoPlayer.pause();
+            }
+        }
+        
+        // Update UI
+        updateOwnerControls();
+    });
+    
+    socket.on('user_joined', (data) => {
+        console.log('User joined:', data.username);
+        addChatMessage('System', `${data.username} присоединился к комнате`, true);
+        loadParticipants();
+    });
+    
+    socket.on('user_left', (data) => {
+        console.log('User left:', data.username);
+        addChatMessage('System', `${data.username} покинул комнату`, true);
+        loadParticipants();
+    });
+    
+    // Playback events
+    socket.on('play_event', (data) => {
+        if (!isSyncing && videoPlayer) {
+            isSyncing = true;
+            videoPlayer.currentTime = data.position;
+            videoPlayer.play().catch(e => console.log('Play error:', e));
+            setTimeout(() => isSyncing = false, 100);
+        }
+    });
+    
+    socket.on('pause_event', (data) => {
+        if (!isSyncing && videoPlayer) {
+            isSyncing = true;
+            videoPlayer.currentTime = data.position;
+            videoPlayer.pause();
+            setTimeout(() => isSyncing = false, 100);
+        }
+    });
+    
+    socket.on('seek_event', (data) => {
+        if (!isSyncing && videoPlayer) {
+            isSyncing = true;
+            videoPlayer.currentTime = data.position;
+            setTimeout(() => isSyncing = false, 100);
+        }
+    });
+    
+    socket.on('state_sync', (data) => {
+        if (videoPlayer) {
+            const timeDiff = Math.abs(videoPlayer.currentTime - data.position);
+            // Force sync if difference > 3 seconds
+            if (timeDiff > 3) {
+                console.log('Force syncing, diff:', timeDiff);
+                videoPlayer.currentTime = data.position;
+            }
+        }
+    });
+    
+    // Chat events
+    socket.on('chat_message_event', (data) => {
+        addChatMessage(data.username, data.message);
+    });
+    
+    // Setup video player events (only for owner)
+    if (videoPlayer) {
+        videoPlayer.addEventListener('play', () => {
+            if (isOwner && !isSyncing) {
+                socket.emit('play', {
+                    room_id: roomId,
+                    position: videoPlayer.currentTime
+                });
+            }
+        });
+        
+        videoPlayer.addEventListener('pause', () => {
+            if (isOwner && !isSyncing) {
+                socket.emit('pause', {
+                    room_id: roomId,
+                    position: videoPlayer.currentTime
+                });
+            }
+        });
+        
+        videoPlayer.addEventListener('seeked', () => {
+            if (isOwner && !isSyncing) {
+                socket.emit('seek', {
+                    room_id: roomId,
+                    position: videoPlayer.currentTime
+                });
+            }
+        });
+        
+        // Request sync every 5 seconds
+        setInterval(() => {
+            if (!isOwner && socket && socket.connected) {
+                socket.emit('sync_request', { room_id: roomId });
+            }
+        }, 5000);
+    }
+}
+
+function updateOwnerControls() {
+    // Show/hide owner-only controls
+    const ownerControls = document.querySelectorAll('.owner-only');
+    ownerControls.forEach(el => {
+        el.style.display = isOwner ? 'block' : 'none';
+    });
+    
+    // Disable video controls for non-owners
+    if (videoPlayer && !isOwner) {
+        videoPlayer.controls = false;
+        // Add custom message
+        const controlsMsg = document.createElement('div');
+        controlsMsg.className = 'controls-message';
+        controlsMsg.textContent = 'Управление видео доступно только владельцу комнаты';
+        controlsMsg.style.cssText = 'position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.8); padding: 10px 20px; border-radius: 8px; font-size: 14px;';
+        videoPlayer.parentElement.style.position = 'relative';
+        videoPlayer.parentElement.appendChild(controlsMsg);
+    }
+}
+
+async function loadRoom() {
+    try {
+        const response = await fetch(`/api/rooms/${roomId}`);
+        if (!response.ok) {
+            showNotification('Комната не найдена', 'error');
+            setTimeout(() => window.location.href = '/rooms', 2000);
+            return;
+        }
+        
+        currentRoom = await response.json();
+        
+        // Load video
+        const videoResponse = await fetch(`/api/videos/${currentRoom.video_id}`);
+        if (videoResponse.ok) {
+            const video = await videoResponse.json();
+            document.getElementById('videoTitle').textContent = video.title;
+            document.getElementById('videoDescription').textContent = video.description || '';
+            
+            // Load stream
+            const token = localStorage.getItem('token');
+            const streamResponse = await fetch(`/api/videos/${video.id}/stream`, {
+                headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+            });
+            
+            if (streamResponse.ok) {
+                const streamData = await streamResponse.json();
+                document.getElementById('roomVideoSource').src = streamData.stream_url;
+                document.getElementById('roomVideoPlayer').load();
+            }
+        }
+        
+        // Set invite link
+        document.getElementById('inviteLink').value = window.location.href;
+        
+    } catch (error) {
+        console.error('Error loading room:', error);
+        showNotification('Ошибка загрузки комнаты', 'error');
+    }
+}
+
+async function loadParticipants() {
+    try {
+        const response = await fetch(`/api/rooms/${roomId}`);
+        if (!response.ok) return;
+        
+        const room = await response.json();
+        const participants = room.participants || [];
+        
+        document.getElementById('participantCount').textContent = participants.length;
+        
+        const list = document.getElementById('participantsList');
+        if (participants.length === 0) {
+            list.innerHTML = '<div class="no-participants">Нет участников</div>';
+        } else {
+            list.innerHTML = participants.map(p => `
+                <div class="participant-item ${p.user_id === room.host_id ? 'host' : ''}">
+                    <div class="participant-avatar">
+                        <i class="fas fa-user"></i>
+                    </div>
+                    <div class="participant-info">
+                        <span class="participant-name">Пользователь #${p.user_id}</span>
+                        ${p.user_id === room.host_id ? '<span class="host-badge">Хост</span>' : ''}
+                    </div>
+                    ${currentUser && currentUser.id === room.host_id && p.user_id !== room.host_id ? 
+                        `<button class="btn-kick" onclick="kickUser(${p.user_id})" title="Выгнать">
+                            <i class="fas fa-times"></i>
+                        </button>` : ''}
+                </div>
+            `).join('');
+        }
+    } catch (error) {
+        console.error('Error loading participants:', error);
+    }
+}
+
+async function loadChatMessages() {
+    // TODO: Implement WebSocket chat
+    // For now, just show placeholder
+}
+
+function handleChatKeyPress(event) {
+    if (event.key === 'Enter') {
+        sendMessage();
+    }
+}
+
+function sendMessage() {
+    const input = document.getElementById('chatInput');
+    const message = input.value.trim();
+    
+    if (!message) return;
+    
+    if (!socket || !socket.connected) {
+        showNotification('WebSocket не подключен', 'error');
+        return;
+    }
+    
+    // Send via WebSocket
+    socket.emit('chat_message', {
+        room_id: roomId,
+        message: message
+    });
+    
+    input.value = '';
+}
+
+function addChatMessage(username, message, isSystem = false) {
+    const chatContainer = document.getElementById('chatMessages');
+    const messageEl = document.createElement('div');
+    messageEl.className = isSystem ? 'chat-message system-message' : 'chat-message';
+    
+    if (isSystem) {
+        messageEl.innerHTML = `
+            <div class="message-text" style="text-align: center; color: var(--text-dim); font-style: italic;">
+                ${escapeHtml(message)}
+            </div>
+        `;
+    } else {
+        messageEl.innerHTML = `
+            <div class="message-header">
+                <span class="message-author">${escapeHtml(username)}</span>
+                <span class="message-time">${new Date().toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'})}</span>
+            </div>
+            <div class="message-text">${escapeHtml(message)}</div>
+        `;
+    }
+    
+    // Remove welcome message if exists
+    const welcome = chatContainer.querySelector('.chat-welcome');
+    if (welcome) welcome.remove();
+    
+    chatContainer.appendChild(messageEl);
+    chatContainer.scrollTop = chatContainer.scrollHeight;
+}
+
+async function leaveRoom() {
+    if (socket && socket.connected) {
+        socket.emit('leave_room_event', { room_id: roomId });
+        socket.disconnect();
+    }
+    
+    const token = localStorage.getItem('token');
+    
+    try {
+        await fetch(`/api/rooms/${roomId}/leave`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${token}`
+            }
+        });
+    } catch (error) {
+        console.error('Error leaving room:', error);
+    }
+    
+    window.location.href = '/rooms';
+}
+
+async function kickUser(userId) {
+    if (!confirm('Вы уверены что хотите выгнать этого пользователя?')) return;
+    
+    const token = localStorage.getItem('token');
+    
+    try {
+        const response = await fetch(`/api/rooms/${roomId}/kick/${userId}`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${token}`
+            }
+        });
+        
+        if (response.ok) {
+            showNotification('Пользователь выгнан', 'success');
+            loadParticipants();
+        } else {
+            const result = await response.json();
+            showNotification(result.error.message, 'error');
+        }
+    } catch (error) {
+        console.error('Error kicking user:', error);
+        showNotification('Ошибка', 'error');
+    }
+}
+
+function showInviteModal() {
+    showModal('inviteModal');
+}
+
+function copyInviteLink() {
+    const input = document.getElementById('inviteLink');
+    input.select();
+    document.execCommand('copy');
+    showNotification('Ссылка скопирована!', 'success');
+}
+
+function shareRoom() {
+    if (navigator.share) {
+        navigator.share({
+            title: 'Присоединяйтесь к комнате просмотра',
+            url: window.location.href
+        });
+    } else {
+        copyInviteLink();
+    }
+}
+
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+</script>
+
+<style>
+.room-container {
+    display: grid;
+    grid-template-columns: 1fr 400px;
+    gap: 2rem;
+    padding: 2rem;
+    max-width: 1800px;
+    margin: 0 auto;
+    height: calc(100vh - 80px);
+}
+
+.room-video-section {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.video-player {
+    background: #000;
+    border-radius: 20px;
+    overflow: hidden;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
+
+.video-player video {
+    width: 100%;
+    display: block;
+}
+
+.room-video-info {
+    background: var(--glass);
+    backdrop-filter: blur(20px);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 1.5rem;
+}
+
+.room-video-info h2 {
+    font-size: 1.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.room-video-info p {
+    color: var(--text-dim);
+}
+
+.room-controls {
+    display: flex;
+    gap: 1rem;
+}
+
+.room-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    height: 100%;
+}
+
+.participants-section,
+.chat-section {
+    background: var(--glass);
+    backdrop-filter: blur(20px);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+}
+
+.participants-section {
+    flex: 0 0 auto;
+    max-height: 300px;
+}
+
+.chat-section {
+    flex: 1;
+    min-height: 0;
+}
+
+.participants-section h3,
+.chat-section h3 {
+    font-size: 1.1rem;
+    margin-bottom: 1rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.participants-list {
+    overflow-y: auto;
+    flex: 1;
+}
+
+.participant-item {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.75rem;
+    border-radius: 12px;
+    margin-bottom: 0.5rem;
+    transition: background 0.2s;
+}
+
+.participant-item:hover {
+    background: rgba(255, 255, 255, 0.05);
+}
+
+.participant-item.host {
+    background: rgba(102, 126, 234, 0.1);
+}
+
+.participant-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: var(--primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    flex-shrink: 0;
+}
+
+.participant-info {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.participant-name {
+    font-weight: 500;
+}
+
+.host-badge {
+    font-size: 0.75rem;
+    color: #667eea;
+    font-weight: 600;
+}
+
+.btn-kick {
+    background: rgba(245, 87, 108, 0.1);
+    border: 1px solid rgba(245, 87, 108, 0.3);
+    color: #f5576c;
+    padding: 0.5rem;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.2s;
+}
+
+.btn-kick:hover {
+    background: rgba(245, 87, 108, 0.2);
+}
+
+.chat-messages {
+    flex: 1;
+    overflow-y: auto;
+    margin-bottom: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.chat-welcome {
+    text-align: center;
+    padding: 2rem;
+    color: var(--text-dim);
+}
+
+.chat-welcome i {
+    font-size: 3rem;
+    margin-bottom: 1rem;
+    opacity: 0.5;
+}
+
+.chat-message {
+    background: rgba(255, 255, 255, 0.05);
+    padding: 0.75rem;
+    border-radius: 12px;
+}
+
+.chat-message.system-message {
+    background: rgba(102, 126, 234, 0.1);
+    border: 1px solid rgba(102, 126, 234, 0.2);
+    padding: 0.5rem;
+}
+
+.message-header {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 0.5rem;
+}
+
+.message-author {
+    font-weight: 600;
+    color: #667eea;
+}
+
+.message-time {
+    font-size: 0.75rem;
+    color: var(--text-dim);
+}
+
+.message-text {
+    color: var(--text);
+    word-wrap: break-word;
+}
+
+.chat-input-container {
+    display: flex;
+    gap: 0.75rem;
+}
+
+.chat-input-container input {
+    flex: 1;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 0.75rem 1rem;
+    border-radius: 12px;
+    outline: none;
+    transition: all 0.3s;
+}
+
+.chat-input-container input:focus {
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(102, 126, 234, 0.5);
+}
+
+.chat-input-container button {
+    padding: 0.75rem 1.25rem;
+}
+
+.invite-link-section {
+    margin-top: 1rem;
+}
+
+.invite-link-section label {
+    display: block;
+    margin-bottom: 0.5rem;
+    font-weight: 500;
+}
+
+.invite-link-box {
+    display: flex;
+    gap: 0.75rem;
+}
+
+.invite-link-box input {
+    flex: 1;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 0.75rem 1rem;
+    border-radius: 12px;
+}
+
+@media (max-width: 1200px) {
+    .room-container {
+        grid-template-columns: 1fr;
+        height: auto;
+    }
+    
+    .room-sidebar {
+        height: 600px;
+    }
+}
+</style>
+{% endblock %}

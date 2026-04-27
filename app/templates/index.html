@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container">
+    <!-- Hero Section -->
+    <section class="hero">
+        <h1>Добро пожаловать на VideoHost</h1>
+        <p>Смотрите, загружайте и делитесь видео с миллионами пользователей</p>
+    </section>
+
+    <!-- Video Grid -->
+    <section class="video-section">
+        <h2 class="section-title">Все видео</h2>
+        <div id="videoGrid" class="video-grid">
+            <!-- Skeleton Loading -->
+            <div class="skeleton-grid">
+                <div class="skeleton-card">
+                    <div class="skeleton-thumbnail"></div>
+                    <div class="skeleton-info">
+                        <div class="skeleton-line"></div>
+                        <div class="skeleton-line short"></div>
+                    </div>
+                </div>
+                <div class="skeleton-card">
+                    <div class="skeleton-thumbnail"></div>
+                    <div class="skeleton-info">
+                        <div class="skeleton-line"></div>
+                        <div class="skeleton-line short"></div>
+                    </div>
+                </div>
+                <div class="skeleton-card">
+                    <div class="skeleton-thumbnail"></div>
+                    <div class="skeleton-info">
+                        <div class="skeleton-line"></div>
+                        <div class="skeleton-line short"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    loadAllVideos();
+});
+
+async function loadAllVideos() {
+    try {
+        const channelsResponse = await fetch('/api/channels');
+        
+        if (!channelsResponse.ok) {
+            showEmptyState();
+            return;
+        }
+        
+        const channels = await channelsResponse.json();
+        
+        if (channels.length === 0) {
+            showEmptyState();
+            return;
+        }
+        
+        const allVideos = [];
+        for (const channel of channels) {
+            try {
+                const videosResponse = await fetch(`/api/channels/${channel.id}/videos`);
+                if (videosResponse.ok) {
+                    const videos = await videosResponse.json();
+                    videos.forEach(video => {
+                        video.channel = channel;
+                        allVideos.push(video);
+                    });
+                }
+            } catch (error) {
+                console.error(`Error loading videos for channel ${channel.id}:`, error);
+            }
+        }
+        
+        displayVideos(allVideos);
+        
+    } catch (error) {
+        console.error('Error loading videos:', error);
+        showEmptyState();
+    }
+}
+
+function displayVideos(videos) {
+    const videoGrid = document.getElementById('videoGrid');
+    
+    if (videos.length === 0) {
+        showEmptyState();
+        return;
+    }
+    
+    videoGrid.innerHTML = videos.map(video => {
+        const duration = formatDuration(video.duration);
+        return `
+        <div class="video-card" onclick="window.location.href='/video/${video.id}'">
+            <div class="video-thumbnail">
+                <i class="fas fa-play-circle" style="color: rgba(255,255,255,0.3); font-size: 3rem;"></i>
+                <div class="play-overlay">
+                    <i class="fas fa-play" style="color: white; font-size: 1.5rem; margin-left: 4px;"></i>
+                </div>
+                <span class="duration-badge">${duration}</span>
+                ${video.access_level !== 'public' ? `<span class="video-badge">${video.access_level === 'sponsor' ? '💎' : '🔒'}</span>` : ''}
+            </div>
+            <div class="video-info">
+                <h3 class="video-title">${escapeHtml(video.title)}</h3>
+                <p class="video-channel" onclick="event.stopPropagation(); window.location.href='/channel/${video.channel.id}'">
+                    <i class="fas fa-user-circle" style="font-size: 1.2rem;"></i>
+                    ${escapeHtml(video.channel.name)}
+                </p>
+                <div class="video-meta">
+                    <span style="font-size: 0.8rem; color: rgba(255,255,255,0.5);">
+                        ${new Date(video.created_at).toLocaleDateString('ru-RU')}
+                    </span>
+                </div>
+            </div>
+        </div>
+    `;
+    }).join('');
+}
+
+function formatDuration(seconds) {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const secs = seconds % 60;
+    
+    if (hours > 0) {
+        return `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+    return `${minutes}:${String(secs).padStart(2, '0')}`;
+}
+
+function showEmptyState() {
+    const videoGrid = document.getElementById('videoGrid');
+    videoGrid.innerHTML = `
+        <div class="empty-state">
+            <i class="fas fa-video"></i>
+            <h3>Пока нет видео</h3>
+            <p>Станьте первым, кто загрузит видео на платформу!</p>
+            <button class="btn btn-primary" onclick="checkAuthAndUpload()">
+                <i class="fas fa-upload"></i> Загрузить видео
+            </button>
+        </div>
+    `;
+}
+
+function checkAuthAndUpload() {
+    if (localStorage.getItem('token')) {
+        showUploadModal();
+    } else {
+        showLoginModal();
+    }
+}
+
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+// Make loadVideos available globally for reload after upload
+window.loadVideos = loadAllVideos;
+</script>
+{% endblock %}

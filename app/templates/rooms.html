@@ -1,0 +1,463 @@
+{% extends "base.html" %}
+
+{% block title %}Комнаты просмотра - VideoHost{% endblock %}
+
+{% block content %}
+<div class="container">
+    <!-- Header -->
+    <section class="rooms-header">
+        <div class="rooms-header-content">
+            <h1 class="page-title">Комнаты совместного просмотра</h1>
+            <p class="page-subtitle">Смотрите видео вместе с друзьями в реальном времени</p>
+        </div>
+        <button class="btn btn-primary" onclick="showCreateRoomModal()">
+            <i class="fas fa-plus"></i> Создать комнату
+        </button>
+    </section>
+
+    <!-- Rooms Grid -->
+    <section class="rooms-section">
+        <div id="roomsGrid" class="rooms-grid">
+            <!-- Skeleton Loading -->
+            <div class="skeleton-card">
+                <div class="skeleton-thumbnail"></div>
+                <div class="skeleton-info">
+                    <div class="skeleton-line"></div>
+                    <div class="skeleton-line short"></div>
+                </div>
+            </div>
+            <div class="skeleton-card">
+                <div class="skeleton-thumbnail"></div>
+                <div class="skeleton-info">
+                    <div class="skeleton-line"></div>
+                    <div class="skeleton-line short"></div>
+                </div>
+            </div>
+            <div class="skeleton-card">
+                <div class="skeleton-thumbnail"></div>
+                <div class="skeleton-info">
+                    <div class="skeleton-line"></div>
+                    <div class="skeleton-line short"></div>
+                </div>
+            </div>
+        </div>
+    </section>
+</div>
+
+<!-- Create Room Modal -->
+<div id="createRoomModal" class="modal">
+    <div class="modal-content">
+        <span class="close" onclick="closeModal('createRoomModal')">&times;</span>
+        <h2><i class="fas fa-plus-circle"></i> Создать комнату</h2>
+        <form id="createRoomForm" onsubmit="createRoom(event)">
+            <div class="form-group">
+                <label>Выберите видео</label>
+                <select name="video_id" id="videoSelect" required>
+                    <option value="">Загрузка...</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Максимум участников</label>
+                <select name="max_participants">
+                    <option value="10">10 (стандарт)</option>
+                    <option value="25">25</option>
+                    <option value="50">50</option>
+                    <option value="">Без ограничений (для подписчиков)</option>
+                </select>
+                <small>Подписчики канала могут создавать комнаты без ограничений</small>
+            </div>
+            <div id="createRoomError" class="error-message"></div>
+            <button type="submit" class="btn btn-primary btn-block">Создать комнату</button>
+        </form>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    loadRooms();
+    loadVideosForSelect();
+});
+
+async function loadRooms() {
+    try {
+        const response = await fetch('/api/rooms');
+        
+        if (!response.ok) {
+            showEmptyState();
+            return;
+        }
+        
+        const rooms = await response.json();
+        displayRooms(rooms);
+        
+    } catch (error) {
+        console.error('Error loading rooms:', error);
+        showEmptyState();
+    }
+}
+
+async function loadVideosForSelect() {
+    try {
+        const channelsResponse = await fetch('/api/channels');
+        if (!channelsResponse.ok) return;
+        
+        const channels = await channelsResponse.json();
+        const allVideos = [];
+        
+        for (const channel of channels) {
+            const videosResponse = await fetch(`/api/channels/${channel.id}/videos`);
+            if (videosResponse.ok) {
+                const data = await videosResponse.json();
+                const videos = data.videos || data;
+                videos.forEach(video => {
+                    video.channel = channel;
+                    allVideos.push(video);
+                });
+            }
+        }
+        
+        const select = document.getElementById('videoSelect');
+        if (allVideos.length === 0) {
+            select.innerHTML = '<option value="">Нет доступных видео</option>';
+        } else {
+            select.innerHTML = allVideos.map(video => 
+                `<option value="${video.id}">${escapeHtml(video.title)} (${escapeHtml(video.channel.name)})</option>`
+            ).join('');
+        }
+        
+    } catch (error) {
+        console.error('Error loading videos:', error);
+    }
+}
+
+function displayRooms(rooms) {
+    const grid = document.getElementById('roomsGrid');
+    
+    if (rooms.length === 0) {
+        showEmptyState();
+        return;
+    }
+    
+    // Load video info for each room
+    Promise.all(rooms.map(async room => {
+        try {
+            const videoResponse = await fetch(`/api/videos/${room.video_id}`);
+            if (videoResponse.ok) {
+                room.video = await videoResponse.json();
+            }
+        } catch (e) {
+            console.error('Error loading video:', e);
+        }
+        return room;
+    })).then(roomsWithVideos => {
+        grid.innerHTML = roomsWithVideos.map(room => {
+            const videoTitle = room.video ? escapeHtml(room.video.title) : `Видео #${room.video_id}`;
+            const isFull = room.max_participants && room.current_participants >= room.max_participants;
+            
+            return `
+            <div class="room-card ${isFull ? 'room-full' : ''}" onclick="${isFull ? '' : `joinRoom(${room.id})`}">
+                <div class="room-thumbnail">
+                    <i class="fas fa-play-circle" style="color: rgba(255,255,255,0.3); font-size: 3rem;"></i>
+                    <div class="room-live-badge">
+                        <i class="fas fa-circle"></i> LIVE
+                    </div>
+                    <div class="room-participants-badge">
+                        <i class="fas fa-users"></i> ${room.current_participants}/${room.max_participants || '∞'}
+                    </div>
+                </div>
+                <div class="room-info">
+                    <h3 class="room-title">${videoTitle}</h3>
+                    <p class="room-host">
+                        <i class="fas fa-user-circle"></i> Комната #${room.id}
+                    </p>
+                    <div class="room-meta">
+                        <span style="color: ${isFull ? '#f5576c' : '#4caf50'};">
+                            <i class="fas fa-${isFull ? 'lock' : 'unlock'}"></i> 
+                            ${isFull ? 'Комната заполнена' : 'Можно присоединиться'}
+                        </span>
+                    </div>
+                </div>
+            </div>
+        `;
+        }).join('');
+    });
+}
+
+function showEmptyState() {
+    const grid = document.getElementById('roomsGrid');
+    grid.innerHTML = `
+        <div class="empty-state">
+            <i class="fas fa-users"></i>
+            <h3>Нет активных комнат</h3>
+            <p>Создайте первую комнату для совместного просмотра!</p>
+            <button class="btn btn-primary" onclick="showCreateRoomModal()">
+                <i class="fas fa-plus"></i> Создать комнату
+            </button>
+        </div>
+    `;
+}
+
+function showCreateRoomModal() {
+    const token = localStorage.getItem('token');
+    if (!token) {
+        showLoginModal();
+        return;
+    }
+    showModal('createRoomModal');
+}
+
+async function createRoom(event) {
+    event.preventDefault();
+    
+    const token = localStorage.getItem('token');
+    if (!token) {
+        showLoginModal();
+        return;
+    }
+    
+    const form = event.target;
+    const formData = new FormData(form);
+    
+    const data = {
+        video_id: parseInt(formData.get('video_id')),
+        max_participants: formData.get('max_participants') ? parseInt(formData.get('max_participants')) : null
+    };
+    
+    const errorDiv = document.getElementById('createRoomError');
+    errorDiv.classList.remove('show');
+    
+    try {
+        const response = await fetch('/api/rooms', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify(data)
+        });
+        
+        if (response.ok) {
+            const room = await response.json();
+            closeModal('createRoomModal');
+            form.reset();
+            showNotification('Комната создана!', 'success');
+            // Redirect to room
+            window.location.href = `/room/${room.id}`;
+        } else {
+            const result = await response.json();
+            errorDiv.textContent = result.error.message;
+            errorDiv.classList.add('show');
+        }
+    } catch (error) {
+        console.error('Error creating room:', error);
+        errorDiv.textContent = 'Ошибка создания комнаты';
+        errorDiv.classList.add('show');
+    }
+}
+
+async function joinRoom(roomId) {
+    const token = localStorage.getItem('token');
+    if (!token) {
+        showLoginModal();
+        return;
+    }
+    
+    try {
+        const response = await fetch(`/api/rooms/${roomId}/join`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${token}`
+            }
+        });
+        
+        if (response.ok) {
+            window.location.href = `/room/${roomId}`;
+        } else {
+            const result = await response.json();
+            showNotification(result.error.message, 'error');
+        }
+    } catch (error) {
+        console.error('Error joining room:', error);
+        showNotification('Ошибка присоединения к комнате', 'error');
+    }
+}
+
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+</script>
+
+<style>
+.rooms-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 3rem 0 2rem;
+    gap: 2rem;
+}
+
+.rooms-header-content {
+    flex: 1;
+}
+
+.page-title {
+    font-size: 2.5rem;
+    font-weight: 800;
+    margin-bottom: 0.5rem;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 50%, #f5576c 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+}
+
+.page-subtitle {
+    font-size: 1.1rem;
+    color: var(--text-dim);
+}
+
+.rooms-section {
+    margin-top: 2rem;
+    padding-bottom: 4rem;
+}
+
+.rooms-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 2rem;
+}
+
+.room-card {
+    background: rgba(20, 25, 45, 0.6);
+    backdrop-filter: blur(20px);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 16px;
+    overflow: hidden;
+    cursor: pointer;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    position: relative;
+}
+
+.room-card:not(.room-full):hover {
+    transform: translateY(-8px);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(102, 126, 234, 0.3);
+    border-color: rgba(102, 126, 234, 0.3);
+}
+
+.room-card.room-full {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.room-thumbnail {
+    aspect-ratio: 16/9;
+    background: linear-gradient(135deg, #1a1f3a 0%, #2d1b4e 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    overflow: hidden;
+}
+
+.room-live-badge {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    background: rgba(245, 87, 108, 0.95);
+    backdrop-filter: blur(10px);
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    animation: pulse 2s infinite;
+}
+
+.room-live-badge i {
+    font-size: 0.5rem;
+    animation: blink 1.5s infinite;
+}
+
+@keyframes pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.05); }
+}
+
+@keyframes blink {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+}
+
+.room-participants-badge {
+    position: absolute;
+    bottom: 12px;
+    right: 12px;
+    background: rgba(0, 0, 0, 0.85);
+    backdrop-filter: blur(10px);
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.room-info {
+    padding: 1rem;
+}
+
+.room-title {
+    font-weight: 600;
+    font-size: 0.95rem;
+    margin-bottom: 0.5rem;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.4;
+    color: #fff;
+}
+
+.room-host {
+    color: rgba(255, 255, 255, 0.6);
+    font-size: 0.85rem;
+    margin: 0.25rem 0;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.room-meta {
+    margin-top: 0.75rem;
+    font-size: 0.8rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.room-meta i {
+    margin-right: 0.25rem;
+}
+
+@media (max-width: 768px) {
+    .rooms-header {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+    
+    .rooms-header button {
+        width: 100%;
+    }
+    
+    .rooms-grid {
+        grid-template-columns: 1fr;
+    }
+}
+</style>
+{% endblock %}
